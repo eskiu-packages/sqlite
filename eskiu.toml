@@ -1,6 +1,7 @@
 [package]
 name = "sqlite"
 version = "0.1.0"
+eskiu = "0.19"
 main = "examples/notes.esk"
 
 [deps]

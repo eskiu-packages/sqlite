@@ -1,0 +1,197 @@
+import <io>;
+import <fs>;
+import <list>;
+import <threading>;
+import <result>;
+import <sqlite>;
+
+int failures = 0;
+
+void assert_eq_int(int got, int want) { if (got != want) { printf("got %d, want %d\n", got, want); failures++; } }
+void assert_eq_str(string got, string want) { if (got == null || strcmp(got, want) != 0) { printf("got \"%s\", want \"%s\"\n", got == null ? "(null)" : got, want); failures++; } }
+void assert_true(bool ok) { if (!ok) { printf("not true\n"); failures++; } }
+
+int64 ran(Result<int64, string> r) { if (r.ok == 0) { printf("  %s\n", r.error); return -1; } return r.value; }
+*Database opened(Result<*Database, string> r) { if (r.ok == 0) { printf("  %s\n", r.error); exit(1); } return r.value; }
+*Statement ready(Result<*Statement, string> r) { if (r.ok == 0) { printf("  %s\n", r.error); exit(1); } return r.value; }
+bool more(Result<bool, string> r) { if (r.ok == 0) { printf("  %s\n", r.error); exit(1); } return r.value; }
+
+void values() {
+    *Database db = opened(sqlite_open(":memory:"));
+    defer db.close();
+    assert_eq_int((int)ran(db.exec("CREATE TABLE v (a, b, c, d, e); -- done\n ")), 0);
+    *Statement put = ready(db.prepare("INSERT INTO v VALUES (?, :b, ?, ?, ?)"));
+    defer put.free();
+    uint8[4] raw = {(uint8)0, 255, 0, 7};
+    put.bind_int(1, 9007199254740993);
+    put.bind_text(put.param(":b"), "a\xc3\xb1o 'x'");
+    put.bind_double(3, 2.5);
+    put.bind_blob(4, &raw[0], 4);
+    assert_eq_int((int)ran(put.run()), 1);
+    // The statement keeps its values, and runs again.
+    put.bind_blob(4, null, 0);
+    put.bind_text(2, null);
+    assert_eq_int((int)ran(put.run()), 1);
+    assert_eq_int((int)db.last_insert_id(), 2);
+    *Statement all = ready(db.prepare("SELECT * FROM v ORDER BY rowid"));
+    defer all.free();
+    assert_eq_int(all.columns(), 5);
+    assert_eq_int(all.column("d"), 3);
+    assert_eq_int(all.column("z"), -1);
+    assert_true(more(all.step()));
+    assert_true(all.get_int(0) == 9007199254740993);
+    assert_eq_str(all.get_text(1), "a\xc3\xb1o 'x'");
+    assert_true(all.get_double(2) == 2.5);
+    int64 n = 0;
+    *uint8 got = all.get_blob(3, &n);
+    assert_true(n == 4 && got[1] == 255 && got[3] == 7);
+    assert_true(all.is_null(4) && all.get_text(4) == null);
+    assert_eq_int(all.type(2), SQLITE_FLOAT);
+    assert_true(more(all.step()));
+    assert_true(all.is_null(1));
+    assert_eq_int(all.type(3), SQLITE_BLOB);
+    assert_true(!more(all.step()));
+    // After the last row it starts again.
+    assert_true(more(all.step()));
+}
+
+void errors() {
+    *Database db = opened(sqlite_open(":memory:"));
+    defer db.close();
+    ran(db.exec("CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT UNIQUE); CREATE TABLE c (p REFERENCES p)"));
+    let bad: Result<int64, string> = db.exec("SELEC 1");
+    assert_eq_int(bad.ok, 0);
+    assert_eq_str(bad.error, "near \"SELEC\": syntax error");
+    assert_eq_int(db.prepare("SELECT 1; SELECT 2").ok, 0);
+    assert_eq_int(db.prepare("SELECT 1; SELEC").ok, 0);
+    assert_eq_int(db.prepare(" -- nothing").ok, 0);
+    ready(db.prepare("SELECT 1; -- one")).free();
+    ran(db.exec("INSERT INTO p (name) VALUES ('a')"));
+    let twice: Result<int64, string> = db.exec("INSERT INTO p (name) VALUES ('a')");
+    assert_eq_str(twice.error, "UNIQUE constraint failed: p.name");
+    assert_eq_int(db.error_code(), SQLITE_CONSTRAINT_UNIQUE);
+    assert_eq_int(db.exec("INSERT INTO c VALUES (9)").ok, 0);
+    assert_eq_int(db.error_code(), SQLITE_CONSTRAINT_FOREIGNKEY);
+    // A bind of a parameter there is not.
+    *Statement one = ready(db.prepare("SELECT ?"));
+    defer one.free();
+    one.bind_int(2, 1);
+    assert_eq_int(one.step().ok, 0);
+    assert_true(more(one.step()));
+    assert_eq_int(db.get_int("SELECT 1 WHERE 0").ok, 0);
+    assert_eq_int(sqlite_open("no/such/dir/x.db").ok, 0);
+    // An error outlives the database it came from.
+    *Database gone = opened(sqlite_open(":memory:"));
+    let late: Result<int64, string> = gone.exec("SELECT * FROM missing");
+    gone.close();
+    assert_eq_str(late.error, "no such table: missing");
+}
+
+void transactions() {
+    *Database db = opened(sqlite_open(":memory:"));
+    defer db.close();
+    ran(db.exec("CREATE TABLE t (n INTEGER)"));
+    let kept: Result<bool, string> = db.transaction(Result<bool, string>() {
+        db.exec("INSERT INTO t VALUES (1)")?;
+        // One inside another is undone alone.
+        let inner: Result<bool, string> = db.transaction(Result<bool, string>() {
+            db.exec("INSERT INTO t VALUES (2)")?;
+            return Err<bool, string>("no");
+        });
+        assert_eq_str(inner.error, "no");
+        return Ok<bool, string>(true);
+    });
+    assert_eq_int(kept.ok, 1);
+    assert_eq_int((int)ran(db.get_int("SELECT sum(n) FROM t")), 1);
+    let undone: Result<bool, string> = db.transaction(Result<bool, string>() {
+        db.exec("INSERT INTO t VALUES (3)")?;
+        db.exec("INSERT INTO nowhere VALUES (3)")?;
+        return Ok<bool, string>(true);
+    });
+    assert_eq_str(undone.error, "no such table: nowhere");
+    assert_eq_int((int)ran(db.get_int("SELECT count(*) FROM t")), 1);
+    assert_eq_int(db.commit().ok, 0);
+    db.rollback();
+}
+
+void migrations() {
+    fs_remove("build/test-sqlite.db");
+    string[3] steps = {"CREATE TABLE t (a); INSERT INTO t VALUES (1)", "ALTER TABLE t ADD b DEFAULT 5", "INSERT INTO gone VALUES (1)"};
+    *Database db = opened(sqlite_open("build/test-sqlite.db"));
+    assert_eq_int(db.migrate(&steps[0], 1).value, 1);
+    db.close();
+    db = opened(sqlite_open("build/test-sqlite.db"));
+    // The second runs, the third does not and leaves the version at two.
+    assert_eq_int(db.migrate(&steps[0], 3).ok, 0);
+    assert_eq_int((int)ran(db.get_int("PRAGMA user_version")), 2);
+    assert_eq_int(db.migrate(&steps[0], 2).value, 0);
+    assert_eq_int(db.migrate(&steps[0], 1).ok, 0);
+    assert_eq_int((int)ran(db.get_int("SELECT a + b FROM t")), 6);
+    // Copies: a file and bytes.
+    fs_remove("build/test-copy.db");
+    assert_eq_int(db.backup("build/test-copy.db").ok, 1);
+    assert_eq_int(db.backup("build/test-copy.db").ok, 0);
+    int64 n = 0;
+    *uint8 data = db.serialize(&n);
+    db.close();
+    *Database copy = opened(sqlite_open_read_only("build/test-copy.db"));
+    assert_eq_int((int)ran(copy.get_int("SELECT b FROM t")), 5);
+    assert_eq_int(copy.exec("INSERT INTO t VALUES (2, 2)").ok, 0);
+    copy.close();
+    copy = opened(sqlite_open_bytes(data, n));
+    ran(copy.exec("INSERT INTO t WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 9999) SELECT i, i FROM s"));
+    assert_eq_int((int)ran(copy.get_int("SELECT count(*) FROM t")), 10000);
+    copy.close();
+    // Bytes that are no database.
+    memset((*void)data, 65, (size_t)n);
+    copy = opened(sqlite_open_bytes(data, n));
+    assert_eq_int(copy.get_int("SELECT count(*) FROM t").ok, 0);
+    assert_eq_int(copy.error_code(), SQLITE_NOTADB);
+    copy.close();
+    free(data);
+}
+
+#ifndef __wasm__
+void threads() {
+    fs_remove("build/test-threads.db");
+    *Database db = opened(sqlite_open("build/test-threads.db"));
+    ran(db.exec("CREATE TABLE t (n)"));
+    let running: List<*void>;
+    running.init(4);
+    for (k in 0..4) {
+        running.push(thread_create(void() {
+            *Database own = opened(sqlite_open("build/test-threads.db"));
+            for (i in 0..25) { if (own.exec("INSERT INTO t VALUES (1)").ok == 0) { printf("  lost\n"); } }
+            own.close();
+        }));
+    }
+    for (k in 0..4) { thread_join(running.get(k)); }
+    assert_eq_int((int)ran(db.get_int("SELECT sum(n) FROM t")), 100);
+    running.free();
+    db.close();
+}
+#endif
+
+void features() {
+    *Database db = opened(sqlite_open(":memory:"));
+    defer db.close();
+    ran(db.exec("CREATE VIRTUAL TABLE doc USING fts5(body); INSERT INTO doc VALUES ('the quick fox'), ('a slow snail')"));
+    assert_eq_int((int)ran(db.get_int("SELECT rowid FROM doc WHERE doc MATCH 'snail'")), 2);
+    assert_eq_int((int)ran(db.get_int("SELECT json_extract('{\"a\":[1,7]}', '$.a[1]')")), 7);
+    assert_eq_int((int)ran(db.get_int("SELECT cast(sqrt(81) AS INTEGER)")), 9);
+    assert_eq_str(sqlite_version(), "3.55.0");
+}
+
+int main() {
+    fs_mkdir("build");
+    values();
+    errors();
+    transactions();
+    migrations();
+#ifndef __wasm__
+    threads();
+#endif
+    features();
+    printf(failures == 0 ? "sqlite: ok\n" : "sqlite: FAILED\n");
+    return failures == 0 ? 0 : 1;
+}

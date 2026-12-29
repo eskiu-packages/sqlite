@@ -1,0 +1,33 @@
+// A notes file: `eskiuc run -- "Buy milk"` adds one, with no text it lists them.
+import <io>;
+import <result>;
+import <sqlite>;
+
+Result<int, string> notes(string text) {
+    *Database db = sqlite_open("notes.db")?;
+    defer db.close();
+    string[2] steps = {
+        "CREATE TABLE note (id INTEGER PRIMARY KEY, title TEXT NOT NULL)",
+        "ALTER TABLE note ADD COLUMN made TEXT",
+    };
+    db.migrate(&steps[0], 2)?;
+    if (text != null) {
+        *Statement add = db.prepare("INSERT INTO note (title, made) VALUES (:title, datetime('now'))")?;
+        defer add.free();
+        add.bind_text(add.param(":title"), text);
+        add.run()?;
+        printf("added note %lld\n", db.last_insert_id());
+    }
+    *Statement all = db.prepare("SELECT id, title, made FROM note ORDER BY id")?;
+    defer all.free();
+    while (all.step()?) {
+        printf("%lld  %s  %s\n", all.get_int(0), all.get_text(2), all.get_text(1));
+    }
+    return Ok<int, string>(0);
+}
+
+int main(int argc, string* argv) {
+    let done: Result<int, string> = notes(argc > 1 ? argv[1] : null);
+    if (done.ok == 0) { printf("notes: %s\n", done.error); return 1; }
+    return 0;
+}

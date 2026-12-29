@@ -1,0 +1,133 @@
+// _sqlite/statement.esk: statements (part of sqlite.esk).
+
+// Frees the statement. Texts and bytes read from it end with it.
+void Statement_free(*Statement self) {
+    if (self == null) { return; }
+    sqlite3_finalize(self.handle);
+    free(self);
+}
+
+// SQLITE_TRANSIENT, the -1 that tells SQLite to make its copy.
+*void _sql_copied() { return (*void)(int64)-1; }
+
+void _sql_bound(*Statement self, int code) {
+    if (code != SQLITE_OK && self.failed == SQLITE_OK) { self.failed = code; }
+}
+
+// The number of the parameter called `name`, with its mark (":title", "@id", "$x"), for the
+// bind_* methods; 0 when the SQL has none, which binding reports.
+int Statement_param(*Statement self, string name) {
+    return sqlite3_bind_parameter_index(self.handle, name);
+}
+
+// Binds a text (copied) to parameter `index`; null binds NULL. A parameter keeps its value
+// over reset(); one never bound is NULL. A mistake in a bind_* is the error of the next step
+// or run.
+void Statement_bind_text(*Statement self, int index, string text) {
+    if (text == null) { Statement_bind_null(self, index); return; }
+    Statement_bind_text_len(self, index, text, strlen(text));
+}
+
+// Binds `n` bytes of UTF-8 (copied).
+void Statement_bind_text_len(*Statement self, int index, *char text, int64 n) {
+    // 1 is SQLITE_UTF8.
+    _sql_bound(self, sqlite3_bind_text64(self.handle, index, text, (uint64)n, _sql_copied(), (uint8)1));
+}
+
+// Binds an integer (a bool too: SQLite keeps 0 and 1).
+void Statement_bind_int(*Statement self, int index, int64 value) {
+    _sql_bound(self, sqlite3_bind_int64(self.handle, index, value));
+}
+
+// Binds a floating-point number. A NaN is stored as NULL.
+void Statement_bind_double(*Statement self, int index, double value) {
+    _sql_bound(self, sqlite3_bind_double(self.handle, index, value));
+}
+
+// Binds `n` bytes (copied).
+void Statement_bind_blob(*Statement self, int index, *uint8 data, int64 n) {
+    // A null pointer would bind NULL, not no bytes.
+    if (n <= 0 || data == null) { _sql_bound(self, sqlite3_bind_zeroblob(self.handle, index, 0)); return; }
+    _sql_bound(self, sqlite3_bind_blob64(self.handle, index, (*void)data, (uint64)n, _sql_copied()));
+}
+
+// Binds NULL.
+void Statement_bind_null(*Statement self, int index) {
+    _sql_bound(self, sqlite3_bind_null(self.handle, index));
+}
+
+// Goes to the next row: true with one to read, false after the last. The statement is then
+// at its start again, ready to run with other values.
+Result<bool, string> Statement_step(*Statement self) {
+    if (self.failed != SQLITE_OK) {
+        const int failed = self.failed;
+        Statement_reset(self);
+        self.failed = SQLITE_OK;
+        return Err<bool, string>(_sql_error(null, failed));
+    }
+    const int code = sqlite3_step(self.handle);
+    if (code == SQLITE_ROW) { return Ok<bool, string>(true); }
+    if (code == SQLITE_DONE) { sqlite3_reset(self.handle); return Ok<bool, string>(false); }
+    string why = _sql_error(self.db, code);
+    sqlite3_reset(self.handle);
+    return Err<bool, string>(why);
+}
+
+// Runs the statement to its end and gives how many rows it inserted, changed or deleted (0
+// for other statements). Its rows, if any, are skipped.
+Result<int64, string> Statement_run(*Statement self) {
+    const int64 before = sqlite3_total_changes64(self.db);
+    while (Statement_step(self)?) {}
+    // Without the ones that triggers and foreign keys made.
+    return Ok<int64, string>(sqlite3_total_changes64(self.db) == before ? (int64)0 : sqlite3_changes64(self.db));
+}
+
+// Goes back to the start, before the last row was read, keeping the parameters. A statement
+// left in the middle of its rows holds a read of the database open: reset it or free it.
+void Statement_reset(*Statement self) { sqlite3_reset(self.handle); }
+
+// Makes every parameter NULL.
+void Statement_clear(*Statement self) {
+    sqlite3_clear_bindings(self.handle);
+    self.failed = SQLITE_OK;
+}
+
+// How many columns a row has.
+int Statement_columns(*Statement self) { return sqlite3_column_count(self.handle); }
+
+// A column's name (null past the last one). The statement owns it.
+string Statement_name(*Statement self, int column) { return sqlite3_column_name(self.handle, column); }
+
+// The number of the column called `name`, or -1.
+int Statement_column(*Statement self, string name) {
+    for (i in 0..sqlite3_column_count(self.handle)) {
+        string at = sqlite3_column_name(self.handle, i);
+        if (at != null && strcmp(at, name) == 0) { return i; }
+    }
+    return -1;
+}
+
+// What a column of the row holds: SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT, SQLITE_BLOB or
+// SQLITE_NULL (<sqlite/raw>). Ask before get_*, which may convert it.
+int Statement_type(*Statement self, int column) { return sqlite3_column_type(self.handle, column); }
+
+// Whether a column of the row is NULL.
+bool Statement_is_null(*Statement self, int column) { return sqlite3_column_type(self.handle, column) == SQLITE_NULL; }
+
+// A column of the row as an integer (0 for NULL and for text that is not a number).
+int64 Statement_get_int(*Statement self, int column) { return sqlite3_column_int64(self.handle, column); }
+
+// A column of the row as a floating-point number.
+double Statement_get_double(*Statement self, int column) { return sqlite3_column_double(self.handle, column); }
+
+// A column of the row as text; null for NULL. The statement owns it, until the next step,
+// reset or free: copy it to keep it.
+string Statement_get_text(*Statement self, int column) { return (string)sqlite3_column_text(self.handle, column); }
+
+// The bytes of a column, `*size` of them (null for NULL and for none). The statement owns
+// them, as with get_text.
+*uint8 Statement_get_blob(*Statement self, int column, *int64 size) {
+    *void data = sqlite3_column_blob(self.handle, column);
+    *size = (int64)sqlite3_column_bytes(self.handle, column);
+    return (*uint8)data;
+}

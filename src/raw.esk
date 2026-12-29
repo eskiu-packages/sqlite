@@ -1,0 +1,92 @@
+// raw.esk: the C functions of SQLite (<sqlite/raw>).
+//
+// The ones <sqlite> is built on, and a few more. Their documentation is SQLite's
+// (https://sqlite.org/c3ref/intro.html).
+
+// The package's own build of SQLite (tools/build_native.sh), named apart from the
+// system's, which can be years older.
+#pragma link("esksqlite")
+#if defined(__linux__) && !defined(__ANDROID__)
+#pragma link("m")
+#pragma link("pthread")
+#endif
+#ifdef __ANDROID__
+#pragma link("m")
+#endif
+
+struct sqlite3 { int _opaque; }
+struct sqlite3_stmt { int _opaque; }
+
+const int SQLITE_OK = 0;
+const int SQLITE_ERROR = 1;
+const int SQLITE_BUSY = 5;
+const int SQLITE_LOCKED = 6;
+const int SQLITE_NOMEM = 7;
+const int SQLITE_READONLY = 8;
+const int SQLITE_INTERRUPT = 9;
+const int SQLITE_CORRUPT = 11;
+const int SQLITE_FULL = 13;
+const int SQLITE_CANTOPEN = 14;
+const int SQLITE_CONSTRAINT = 19;
+const int SQLITE_MISUSE = 21;
+const int SQLITE_RANGE = 25;
+const int SQLITE_NOTADB = 26;
+const int SQLITE_ROW = 100;
+const int SQLITE_DONE = 101;
+const int SQLITE_CONSTRAINT_CHECK = 275;
+const int SQLITE_CONSTRAINT_FOREIGNKEY = 787;
+const int SQLITE_CONSTRAINT_NOTNULL = 1299;
+const int SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
+const int SQLITE_CONSTRAINT_UNIQUE = 2067;
+
+const int SQLITE_INTEGER = 1;
+const int SQLITE_FLOAT = 2;
+const int SQLITE_TEXT = 3;
+const int SQLITE_BLOB = 4;
+const int SQLITE_NULL = 5;
+
+const int SQLITE_OPEN_READONLY = 1;
+const int SQLITE_OPEN_READWRITE = 2;
+const int SQLITE_OPEN_CREATE = 4;
+const int SQLITE_OPEN_FULLMUTEX = 0x10000;
+
+extern string sqlite3_libversion();
+extern int sqlite3_open_v2(string filename, **sqlite3 db, int flags, string vfs);
+extern int sqlite3_close_v2(*sqlite3 db);
+extern int sqlite3_extended_result_codes(*sqlite3 db, int onoff);
+extern int sqlite3_extended_errcode(*sqlite3 db);
+extern string sqlite3_errmsg(*sqlite3 db);
+extern string sqlite3_errstr(int code);
+extern int sqlite3_busy_timeout(*sqlite3 db, int ms);
+extern void sqlite3_interrupt(*sqlite3 db);
+extern int sqlite3_get_autocommit(*sqlite3 db);
+extern int64 sqlite3_last_insert_rowid(*sqlite3 db);
+extern int64 sqlite3_changes64(*sqlite3 db);
+extern int64 sqlite3_total_changes64(*sqlite3 db);
+extern int sqlite3_prepare_v3(*sqlite3 db, *char sql, int bytes, uint32 flags, **sqlite3_stmt stmt, **char tail);
+extern int sqlite3_step(*sqlite3_stmt stmt);
+extern int sqlite3_reset(*sqlite3_stmt stmt);
+extern int sqlite3_clear_bindings(*sqlite3_stmt stmt);
+extern int sqlite3_finalize(*sqlite3_stmt stmt);
+extern int sqlite3_stmt_readonly(*sqlite3_stmt stmt);
+extern int sqlite3_bind_parameter_count(*sqlite3_stmt stmt);
+extern int sqlite3_bind_parameter_index(*sqlite3_stmt stmt, string name);
+extern int sqlite3_bind_null(*sqlite3_stmt stmt, int index);
+extern int sqlite3_bind_int64(*sqlite3_stmt stmt, int index, int64 value);
+extern int sqlite3_bind_double(*sqlite3_stmt stmt, int index, double value);
+extern int sqlite3_bind_text64(*sqlite3_stmt stmt, int index, *char text, uint64 bytes, *void destructor, uint8 encoding);
+extern int sqlite3_bind_blob64(*sqlite3_stmt stmt, int index, *void data, uint64 bytes, *void destructor);
+extern int sqlite3_bind_zeroblob(*sqlite3_stmt stmt, int index, int bytes);
+extern int sqlite3_column_count(*sqlite3_stmt stmt);
+extern int sqlite3_data_count(*sqlite3_stmt stmt);
+extern string sqlite3_column_name(*sqlite3_stmt stmt, int index);
+extern int sqlite3_column_type(*sqlite3_stmt stmt, int index);
+extern int64 sqlite3_column_int64(*sqlite3_stmt stmt, int index);
+extern double sqlite3_column_double(*sqlite3_stmt stmt, int index);
+extern *char sqlite3_column_text(*sqlite3_stmt stmt, int index);
+extern *void sqlite3_column_blob(*sqlite3_stmt stmt, int index);
+extern int sqlite3_column_bytes(*sqlite3_stmt stmt, int index);
+extern *uint8 sqlite3_serialize(*sqlite3 db, string schema, *int64 size, uint32 flags);
+extern int sqlite3_deserialize(*sqlite3 db, string schema, *uint8 data, int64 size, int64 capacity, uint32 flags);
+extern *void sqlite3_malloc64(uint64 bytes);
+extern void sqlite3_free(*void data);

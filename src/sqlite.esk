@@ -1,0 +1,68 @@
+// sqlite.esk: SQL databases in a file, over SQLite.
+//
+//     *Database db = sqlite_open("notes.db")?;
+//     defer db.close();
+//     db.exec("CREATE TABLE IF NOT EXISTS note (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")?;
+//
+//     *Statement add = db.prepare("INSERT INTO note (title) VALUES (?)")?;
+//     defer add.free();
+//     add.bind_text(1, "Buy milk");
+//     add.run()?;
+//
+//     *Statement all = db.prepare("SELECT id, title FROM note ORDER BY id")?;
+//     defer all.free();
+//     while (all.step()?) {
+//         printf("%lld %s\n", all.get_int(0), all.get_text(1));
+//     }
+//
+// Parameters are numbered from 1 and columns from 0, as in SQLite. Errors are a Result's
+// text: the last 16 of the program are kept, so print or copy one before that many more.
+// Foreign keys are enforced, and a database another program or thread is writing to is
+// waited for up to 5 seconds.
+//
+// A connection can be used from several threads, one call at a time; a thread that works on
+// its own does better with its own connection.
+
+import <mem>;
+import <string>;
+import <atomic>;
+import <sqlite/raw>;
+
+// An open database.
+struct Database {
+    *sqlite3 handle;   // for the functions of <sqlite/raw>
+    int depth;         // the transactions open, one inside another
+}
+
+// A prepared statement: SQL with its parameters bound and, once it steps, a row.
+struct Statement {
+    *sqlite3_stmt handle;   // for the functions of <sqlite/raw>
+    *sqlite3 db;
+    int failed;             // the first error of a bind_*, told by step or run
+}
+
+const int _SQL_ERRORS = 16;
+const int _SQL_ERROR_SIZE = 512;
+char[8192] _sql_errors;
+int _sql_error_next;
+
+// Keeps `text` in one of the last places for errors.
+string _sql_keep(string text) {
+    const int turn = atomic_fetch_add(&_sql_error_next, 1) & (_SQL_ERRORS - 1);
+    *char at = &_sql_errors[turn * _SQL_ERROR_SIZE];
+    int n = 0;
+    while (n < _SQL_ERROR_SIZE - 1 && text[n] != 0) { at[n] = text[n]; n = n + 1; }
+    // Not in the middle of a character.
+    if (text[n] != 0) { while (n > 0 && ((int)text[n] & 0xc0) == 0x80) { n = n - 1; } }
+    at[n] = 0;
+    return at;
+}
+
+string _sql_error(*sqlite3 db, int code) {
+    // After a misuse the connection's message is about something else.
+    if (db == null || code == SQLITE_MISUSE || code == SQLITE_RANGE) { return _sql_keep(sqlite3_errstr(code)); }
+    return _sql_keep(sqlite3_errmsg(db));
+}
+
+import "_sqlite/statement.esk";
+import "_sqlite/database.esk";

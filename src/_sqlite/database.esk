@@ -1,0 +1,226 @@
+// _sqlite/database.esk: databases (part of sqlite.esk).
+
+// The version of SQLite, "3.55.0".
+string sqlite_version() { return sqlite3_libversion(); }
+
+Result<*Database, string> _sql_open(string path, int flags) {
+    *sqlite3 handle = null;
+    const int code = sqlite3_open_v2(path, &handle, flags | SQLITE_OPEN_FULLMUTEX, null);
+    if (code != SQLITE_OK) {
+        string why = _sql_error(handle, code);
+        sqlite3_close_v2(handle);
+        return Err<*Database, string>(why);
+    }
+    sqlite3_extended_result_codes(handle, 1);
+    sqlite3_busy_timeout(handle, 5000);
+    *Database self = alloc<Database>(1);
+    self.handle = handle;
+    let on: Result<int64, string> = Database_exec(self, "PRAGMA foreign_keys = ON");
+    if (on.ok == 0) { Database_close(self); return Err<*Database, string>(on.error); }
+    return Ok<*Database, string>(self);
+}
+
+// Opens the database in the file `path`, making the file if there is none. ":memory:" is a
+// database in memory, gone when it is closed. A file that is not a database is an error of
+// the first statement that reads it.
+Result<*Database, string> sqlite_open(string path) {
+    return _sql_open(path, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+}
+
+// Opens a file that exists, only to read it.
+Result<*Database, string> sqlite_open_read_only(string path) { return _sql_open(path, SQLITE_OPEN_READONLY); }
+
+// Opens a database in memory from the bytes of one (a file's, or what serialize() gave),
+// which are copied.
+Result<*Database, string> sqlite_open_bytes(*uint8 data, int64 n) {
+    *Database self = sqlite_open(":memory:")?;
+    if (n <= 0) { return Ok<*Database, string>(self); }
+    *uint8 copy = (*uint8)sqlite3_malloc64((uint64)n);
+    if (copy == null) { Database_close(self); return Err<*Database, string>(_sql_error(null, SQLITE_NOMEM)); }
+    memcpy((*void)copy, (*void)data, (size_t)n);
+    // 1 | 2: SQLite frees the copy, also when this fails, and may make it larger.
+    const int code = sqlite3_deserialize(self.handle, "main", copy, n, n, (uint32)3);
+    if (code == SQLITE_OK) { return Ok<*Database, string>(self); }
+    string why = _sql_error(self.handle, code);
+    Database_close(self);
+    return Err<*Database, string>(why);
+}
+
+// Closes the database, undoing a transaction that was not committed. Statements still there
+// must be freed too, before or after.
+void Database_close(*Database self) {
+    if (self == null) { return; }
+    sqlite3_close_v2(self.handle);
+    free(self);
+}
+
+Result<*Statement, string> _sql_prepare(*Database self, *char sql, **char tail) {
+    *sqlite3_stmt handle = null;
+    const int code = sqlite3_prepare_v3(self.handle, sql, -1, (uint32)0, &handle, tail);
+    if (code != SQLITE_OK) { return Err<*Statement, string>(_sql_error(self.handle, code)); }
+    if (handle == null) { return Ok<*Statement, string>(null); }
+    *Statement made = alloc<Statement>(1);
+    made.handle = handle;
+    made.db = self.handle;
+    return Ok<*Statement, string>(made);
+}
+
+// Runs one or more statements separated by `;` and gives how many rows the last one inserted,
+// changed or deleted. It stops at the first that fails. Never put values from outside in the
+// SQL: prepare() has parameters for them.
+Result<int64, string> Database_exec(*Database self, string sql) {
+    int64 changed = 0;
+    *char at = sql;
+    while (at[0] != 0) {
+        *char tail = null;
+        *Statement next = _sql_prepare(self, at, &tail)?;
+        at = tail;
+        // Only spaces or a comment.
+        if (next == null) { continue; }
+        defer next.free();
+        changed = next.run()?;
+    }
+    return Ok<int64, string>(changed);
+}
+
+// Prepares one statement, to bind its parameters (`?`, `?2`, `:name`) and run it as many
+// times as needed. Free it with free().
+Result<*Statement, string> Database_prepare(*Database self, string sql) {
+    *char tail = null;
+    *Statement made = _sql_prepare(self, sql, &tail)?;
+    if (made == null) { return Err<*Statement, string>("the SQL has no statement"); }
+    // A second statement would be left out without a word.
+    while (tail[0] != 0) {
+        *char rest = null;
+        let more: Result<*Statement, string> = _sql_prepare(self, tail, &rest);
+        if (more.ok == 0 || more.value != null) {
+            if (more.ok != 0) { more.value.free(); }
+            made.free();
+            return Err<*Statement, string>("the SQL has more than one statement");
+        }
+        tail = rest;
+    }
+    return Ok<*Statement, string>(made);
+}
+
+// The first column of the first row of a query with no parameters, as an integer: a count, a
+// PRAGMA. An error when there is no row.
+Result<int64, string> Database_get_int(*Database self, string sql) {
+    *Statement query = Database_prepare(self, sql)?;
+    defer query.free();
+    if (!query.step()?) { return Err<int64, string>("the query has no rows"); }
+    return Ok<int64, string>(query.get_int(0));
+}
+
+// The id (rowid) of the last row this connection inserted.
+int64 Database_last_insert_id(*Database self) { return sqlite3_last_insert_rowid(self.handle); }
+
+// The code of the last call that failed, to tell errors apart: SQLITE_CONSTRAINT_UNIQUE,
+// SQLITE_BUSY, SQLITE_FULL (<sqlite/raw>). Ask right after the error.
+int Database_error_code(*Database self) { return sqlite3_extended_errcode(self.handle); }
+
+// How long to wait for a database that another connection is writing to, in milliseconds
+// (5000 to begin with). After it, the error is "database is locked".
+void Database_set_busy_timeout(*Database self, int ms) { sqlite3_busy_timeout(self.handle, ms); }
+
+// Stops what the connection is doing, from another thread: it fails with "interrupted".
+void Database_interrupt(*Database self) { sqlite3_interrupt(self.handle); }
+
+Result<bool, string> _sql_mark(*Database self, string what) {
+    // A transaction inside another is a savepoint; its name says how deep.
+    String sql;
+    defer sql.free();
+    sql.appendf(what, self.depth);
+    Database_exec(self, sql.cstr())?;
+    return Ok<bool, string>(true);
+}
+
+// Starts a transaction, which can be inside another: the changes until commit() are kept all
+// or none, and are much faster together than one by one.
+Result<bool, string> Database_begin(*Database self) {
+    if (self.depth == 0) { Database_exec(self, "BEGIN IMMEDIATE")?; }
+    else { _sql_mark(self, "SAVEPOINT eskiu_%d")?; }
+    self.depth = self.depth + 1;
+    return Ok<bool, string>(true);
+}
+
+// Keeps the changes since begin(). When it fails the transaction is still open.
+Result<bool, string> Database_commit(*Database self) {
+    if (self.depth == 0) { return Err<bool, string>("there is no transaction to commit"); }
+    self.depth = self.depth - 1;
+    let done: Result<bool, string> = self.depth == 0 ? _sql_mark(self, "COMMIT") : _sql_mark(self, "RELEASE eskiu_%d");
+    // The errors that undo a whole transaction (a full disk) end it.
+    if (done.ok == 0) { self.depth = sqlite3_get_autocommit(self.handle) != 0 ? 0 : self.depth + 1; }
+    return done;
+}
+
+// Undoes the changes since begin().
+void Database_rollback(*Database self) {
+    if (self.depth == 0) { return; }
+    self.depth = self.depth - 1;
+    if (sqlite3_get_autocommit(self.handle) != 0) { self.depth = 0; return; }
+    // Neither fails with a transaction open.
+    let undone: Result<bool, string> = _sql_mark(self, self.depth == 0 ? "ROLLBACK" : "ROLLBACK TO eskiu_%d");
+    if (undone.ok != 0 && self.depth > 0) { undone = _sql_mark(self, "RELEASE eskiu_%d"); }
+}
+
+// Runs `work` in a transaction: kept when it returns Ok, undone when it returns an error,
+// which is then this one's.
+//
+//     db.transaction(Result<bool, string>() {
+//         take.run()?;
+//         give.run()?;
+//         return Ok<bool, string>(true);
+//     })?;
+Result<bool, string> Database_transaction(*Database self, fn()->Result<bool, string> work) {
+    Database_begin(self)?;
+    let done: Result<bool, string> = work();
+    if (done.ok != 0) { done = Database_commit(self); }
+    if (done.ok == 0) { Database_rollback(self); }
+    return done;
+}
+
+// Brings the tables up to date: `steps` are the SQL of each version, oldest first, and the
+// ones this file has not seen run in order, each in a transaction. Only add steps at the end,
+// never change one that was released. The database keeps its version in `PRAGMA user_version`.
+// An error, with nothing changed, when it comes from a newer version of the program.
+Result<int, string> Database_migrate(*Database self, *string steps, int count) {
+    const int64 from = Database_get_int(self, "PRAGMA user_version")?;
+    if (from > (int64)count) { return Err<int, string>("the database is from a newer version of the program"); }
+    for (int step = (int)from; step < count; step++) {
+        Database_transaction(self, Result<bool, string>() {
+            Database_exec(self, steps[step])?;
+            String mark;
+            defer mark.free();
+            mark.appendf("PRAGMA user_version = %d", step + 1);
+            Database_exec(self, mark.cstr())?;
+            return Ok<bool, string>(true);
+        })?;
+    }
+    return Ok<int, string>(count - (int)from);
+}
+
+// Writes a copy of the database to the file `path`, which must not exist, compacted, while
+// others may be using it: a backup.
+Result<bool, string> Database_backup(*Database self, string path) {
+    *Statement copy = Database_prepare(self, "VACUUM INTO ?")?;
+    defer copy.free();
+    copy.bind_text(1, path);
+    copy.run()?;
+    return Ok<bool, string>(true);
+}
+
+// The database as the bytes of its file, `*size` of them, for sqlite_open_bytes(): how a web
+// page keeps one. Free them with free(). Null when there is no memory for them.
+*uint8 Database_serialize(*Database self, *int64 size) {
+    *size = 0;
+    int64 n = 0;
+    *uint8 data = sqlite3_serialize(self.handle, "main", &n, (uint32)0);
+    if (data == null) { return null; }
+    defer sqlite3_free((*void)data);
+    *uint8 copy = alloc<uint8>(n > 0 ? n : (int64)1);
+    if (copy == null) { return null; }
+    memcpy((*void)copy, (*void)data, (size_t)n);
+    *size = n;
+    return copy;
+}

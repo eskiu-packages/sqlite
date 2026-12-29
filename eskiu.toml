@@ -1,0 +1,23 @@
+[package]
+name = "sqlite"
+version = "0.1.0"
+main = "examples/notes.esk"
+
+[deps]
+
+# SQLite 3.55.0 as sqlite.org publishes it, built into one static library per platform by
+# tools/build_native.sh and published as release assets of this repository. eskiuc fetches the
+# archive of the platform it builds for.
+[native.esksqlite]
+macos-arm64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-macos-arm64.tar.gz", sha256 = "4de66f311c059dbea2759d9ba325c8d97a99f3a26cb595a36d7f649902eb2116" }
+macos-x86_64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-macos-x86_64.tar.gz", sha256 = "c21c46c8604036def0d00af5d43005fee4291de2a7be39b87fc59cf22f221127" }
+linux-x86_64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-linux-x86_64.tar.gz", sha256 = "8e6d3e8a60c255586e1784092479315679110359f80229c0b5fbaae3ea85fe34" }
+linux-arm64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-linux-arm64.tar.gz", sha256 = "9e67c655e491741e55f490f13ad0b3f97e39196165c313e48df4fe9ad14658dd" }
+windows-x86_64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-windows-x86_64.tar.gz", sha256 = "82c4a2f710a251461d952434c3fac7e2ee72fa322605a2371d129f4b89eb9629" }
+windows-arm64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-windows-arm64.tar.gz", sha256 = "680e5d1329916f174ffb952daae418218074457865d8c11ace4190e23c521139" }
+ios-arm64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-ios-arm64.tar.gz", sha256 = "4c59b47186ac115932d3cd35f50f86f76db3a77178393cbe40f6406a441638ef" }
+ios-arm64-simulator = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-ios-arm64-simulator.tar.gz", sha256 = "dda5ef79f492de3923a2aa173c3ba0645758976f70757d25c3f34939915efd28" }
+ios-x86_64-simulator = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-ios-x86_64-simulator.tar.gz", sha256 = "45c873118137d102265d19256f7ceacd1150d3a45101fd945414a3322c6c70da" }
+android-arm64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-android-arm64.tar.gz", sha256 = "deb8ebaffeb8741fcea77b564059df175686a3acd847110afeee951a058ae750" }
+android-x86_64 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-android-x86_64.tar.gz", sha256 = "a03d2513c5a0f7dcb6744e167b5d121188f3a3c8a69df66762388f1c03ea963c" }
+wasm32 = { url = "https://github.com/eskiu-packages/sqlite/releases/download/v0.1.0/esksqlite-0.1.0-wasm32.tar.gz", sha256 = "f4c3022e6dd7fbdf18515e99ff3e64e129125f41de33c41ff1759704a4b2f836" }

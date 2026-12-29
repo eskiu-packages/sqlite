@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  # once per change: develop (main and the tags only get commits that already ran here)
+  push:
+    branches: [develop]
+  pull_request:
+  workflow_dispatch:
+
+# Each job builds libesksqlite from sqlite.org's source for its own platform and seeds it under the
+# SHA-256 eskiu.toml names (tools/build_native.sh --seed), so the tests run against
+# that build, not the published archives.
+
+jobs:
+  linux:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Eskiu
+        run: |
+          # Straight from the release, as install.sh does (the site can refuse CI runners).
+          mkdir -p $HOME/.eskiu
+          curl -fsSL https://github.com/eskiu-lang/eskiu/releases/latest/download/eskiuc-${{ matrix.platform }}.tar.gz | tar -xz -C $HOME/.eskiu
+          echo "$HOME/.eskiu/bin" >> $GITHUB_PATH
+      - name: Build SQLite
+        run: LINUX_CC=cc tools/build_native.sh --seed ${{ matrix.platform }}
+      - name: Tests
+        run: eskiuc test
+      - name: Tests (-O2)
+        run: eskiuc test -O2
+      - name: API reference is current
+        run: python3 -I tools/gen_api.py --check
+      - name: Example
+        run: |
+          mkdir -p build
+          eskiuc examples/notes.esk -o build/run
+          build/run "Buy milk" | tee build/run.txt
+          grep -q "Buy milk" build/run.txt
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc unzip diffutils
+      - name: Install Eskiu
+        run: |
+          curl -fsSL -o eskiu.zip https://github.com/eskiu-lang/eskiu/releases/latest/download/eskiuc-windows-x86_64.zip
+          # The archive's paths use backslashes; unzip extracts it and exits with 1 (a warning).
+          unzip -q eskiu.zip -d $HOME/eskiu || [ $? -eq 1 ]
+          test -x $HOME/eskiu/bin/eskiuc.exe
+          # One package home for the MSYS2 shell and the native eskiuc.exe.
+          echo "ESKIU_HOME=$(cygpath -m "$HOME")/eskiu-home" >> $GITHUB_ENV
+      - name: Build SQLite
+        run: tools/build_native.sh --seed windows-x86_64
+      - name: Tests
+        run: |
+          export PATH="$HOME/eskiu/bin:$PATH"
+          CC=gcc eskiuc test
+      - name: Example
+        run: |
+          export PATH="$HOME/eskiu/bin:$PATH"
+          mkdir -p build
+          CC=gcc eskiuc examples/notes.esk -o build/run.exe
+          build/run.exe "Buy milk" | tee build/run.txt
+          grep -q "Buy milk" build/run.txt
